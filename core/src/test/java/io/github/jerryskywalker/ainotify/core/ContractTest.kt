@@ -9,7 +9,12 @@ import org.junit.Test
 class ContractTest {
     @Test fun debugHttpIsLimitedToLocalAddresses() {
         val token = "sample-reader-token-for-testing-only"
-        assertEquals("http://10.0.2.2:8787", validateSettings(Settings("http://10.0.2.2:8787/", token), true).relay)
+        val emulator = Settings("http://10.0.2.2:8787/", token)
+        if (BuildConfig.DEBUG) {
+            assertEquals("http://10.0.2.2:8787", validateSettings(emulator, true).relay)
+        } else {
+            assertThrows(IllegalArgumentException::class.java) { validateSettings(emulator, true) }
+        }
         assertThrows(IllegalArgumentException::class.java) {
             validateSettings(Settings("http://example.com", token), true)
         }

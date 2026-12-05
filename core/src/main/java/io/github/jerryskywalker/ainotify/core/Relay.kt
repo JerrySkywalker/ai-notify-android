@@ -133,7 +133,8 @@ class Relay(private val settings: Settings, allowLocalHttp: Boolean) {
 fun validateSettings(settings: Settings, allowLocalHttp: Boolean): Settings {
     val url = settings.relay.trim().trimEnd('/')
     val uri = runCatching { URI.create(url) }.getOrNull()
-    val local = uri?.host in setOf("10.0.2.2", "127.0.0.1", "localhost")
+    val local = BuildConfig.DEBUG &&
+        uri?.host in setOf(BuildConfig.EMULATOR_RELAY_HOST, "127.0.0.1", "localhost")
     require(
         uri?.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null &&
             (uri.scheme == "https" || (allowLocalHttp && local && uri.scheme == "http")),
