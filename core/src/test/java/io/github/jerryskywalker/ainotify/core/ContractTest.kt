@@ -65,8 +65,21 @@ class ContractTest {
         val old = Mailbox(cursor = 5, events = listOf(entry("old", 5)), relay = relay, fullHistory = true)
         val first = entry("first", 1)
         val (new, fresh) = old.mergeFeed(Feed(listOf(first), 1, "replacement", resetCursor = true), relay)
-        assertEquals(Mailbox(1, listOf(first), relay, fullHistory = true, streamId = "replacement"), new)
+        assertEquals(Mailbox(1, listOf(first), relay, fullHistory = true, streamId = "replacement", silentHistory = true), new)
         assertEquals(listOf(first), fresh)
+    }
+
+    @Test fun silentEntriesSyncWithoutAlertsAndRequireWearOptIn() {
+        val silent = entry("quiet", 1).copy(silent = true, message = "synced")
+        val ordinary = entry("ordinary", 2)
+        val (mailbox, alerts) = Mailbox(fullHistory = true).mergeFeed(Feed(listOf(silent, ordinary), 2, "same"), null)
+        assertEquals(listOf(ordinary, silent), mailbox.events)
+        assertEquals(listOf(ordinary), alerts)
+        assertEquals(listOf(ordinary), wearPreview(mailbox).events)
+        assertEquals(listOf(ordinary), mailbox.forwardedPage(ForwardedCursor("same", 0)).feed.events)
+        val current = mailbox.forwardedPage(ForwardedCursor("same", 0, includeSilent = true)).feed.events
+        assertEquals(listOf(silent.copy(message = null), ordinary), current)
+        assertEquals(emptyList<Entry>(), mailbox.mergeFeed(Feed(current, 2, "same"), null).second)
     }
 
     @Test fun previewsFromDifferentLegacyRelayAddressesHaveDifferentStreamIds() {

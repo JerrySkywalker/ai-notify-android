@@ -6,12 +6,14 @@ import java.io.File
 import java.io.FileNotFoundException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 
 class Inbox(context: Context, profile: String = "phone", private val fullHistory: Boolean = false) {
     private val settingsFile = AtomicFile(File(context.filesDir, "$profile-settings.json"))
     private val boxFile = AtomicFile(File(context.filesDir, "$profile-inbox.json"))
     private var lastSettingsModified: Long = settingsFile.baseFile.lastModified()
-    private var credentials: Settings? = read(settingsFile)
+    private val secrets = DeviceSecrets("ainotify-relay-$profile-v1")
+    private var credentials: Settings? = readSettings()
     private val state = MutableStateFlow(restore())
     val mailbox = state.asStateFlow()
 
@@ -20,7 +22,7 @@ class Inbox(context: Context, profile: String = "phone", private val fullHistory
         val modified = settingsFile.baseFile.lastModified()
         if (modified != lastSettingsModified) {
             lastSettingsModified = modified
-            val disk = read<Settings>(settingsFile)
+            val disk = readSettings()
             if (disk != credentials) {
                 val changedRelay = credentials?.relay != disk?.relay
                 credentials = disk
@@ -38,7 +40,11 @@ class Inbox(context: Context, profile: String = "phone", private val fullHistory
         if (credentials == settings) return
         val changedRelay = credentials?.relay != settings?.relay
         if (settings == null) settingsFile.delete()
-        else write(settingsFile, wireJson.encodeToString(settings))
+        else {
+            val stored = StoredSettings(settings.relay, sealedToken = secrets.seal(settings.token, settings.relay),
+                expiresAtMs = settings.expiresAtMs)
+            write(settingsFile, wireJson.encodeToString(stored))
+        }
         credentials = settings
         lastSettingsModified = settingsFile.baseFile.lastModified()
         if (changedRelay) {
@@ -48,10 +54,23 @@ class Inbox(context: Context, profile: String = "phone", private val fullHistory
     }
 
     @Synchronized
-    fun merge(feed: Feed, expectedSettings: Settings? = settings()): List<Entry> {
+    fun merge(feed: Feed, expectedSettings: Settings? = settings(), pairedAt: Long? = null): List<Entry> {
         if (credentials != expectedSettings) return emptyList()
         val before = state.value
-        val (next, fresh) = before.mergeFeed(feed, credentials?.relay)
+        val (next, fresh) = before.mergeFeed(feed, credentials?.relay, pairedAt)
+        if (next != before) {
+            write(boxFile, wireJson.encodeToString(next))
+            state.value = next
+        }
+        return fresh
+    }
+
+    @Synchronized
+    fun mergeForwarded(page: ForwardedPage, requested: ForwardedCursor, expectedSettings: Settings?, pairedAt: Long? = null): List<Entry>? {
+        val before = state.value
+        if (credentials != expectedSettings || before.forwardedCursor() != requested ||
+            (pairedAt != null && pairedAt <= before.pairedUpdatedAt)) return null
+        val (next, fresh) = before.mergeForwarded(page, credentials?.relay, pairedAt)
         if (next != before) {
             write(boxFile, wireJson.encodeToString(next))
             state.value = next
@@ -62,12 +81,20 @@ class Inbox(context: Context, profile: String = "phone", private val fullHistory
     private fun restore(): Mailbox {
         val saved = read<Mailbox>(boxFile)?.takeIf { it.relay == credentials?.relay }
             ?: return Mailbox(fullHistory = fullHistory)
-        // v0.1 phones only cached their latest 100 entries. Replay older pages without re-notifying.
-        return if (fullHistory && !saved.fullHistory) {
-            saved.copy(cursor = 0, fullHistory = true, notifyAfter = saved.cursor)
+        // Older clients skipped silent entries. Replay from the start without repeating alerts.
+        return if (!saved.silentHistory || (fullHistory && !saved.fullHistory)) {
+            saved.copy(cursor = 0, fullHistory = fullHistory, notifyAfter = maxOf(saved.cursor, saved.notifyAfter),
+                silentHistory = true)
         } else {
             saved
         }
+    }
+
+    private fun readSettings(): Settings? {
+        val data = read<StoredSettings>(settingsFile) ?: return null
+        val token = if (data.sealedToken == null) data.token else
+            runCatching { secrets.unseal(data.sealedToken, data.relay) }.getOrNull()
+        return token?.let { Settings(data.relay, it, data.expiresAtMs) }
     }
 
     private inline fun <reified T> read(file: AtomicFile): T? = try {
@@ -88,7 +115,18 @@ class Inbox(context: Context, profile: String = "phone", private val fullHistory
     }
 }
 
-internal fun Mailbox.mergeFeed(feed: Feed, relay: String?): Pair<Mailbox, List<Entry>> {
+@Serializable
+private data class StoredSettings(val relay: String, val token: String? = null, val sealedToken: String? = null,
+    val expiresAtMs: Long? = null)
+
+internal fun Mailbox.mergeForwarded(page: ForwardedPage, relay: String?, pairedAt: Long? = null): Pair<Mailbox, List<Entry>> {
+    val base = if (forwardedPages) this else copy(cursor = 0, notifyAfter = maxOf(cursor, notifyAfter))
+    val (next, fresh) = base.mergeFeed(page.feed, relay, pairedAt)
+    return next.copy(forwardedPages = true) to fresh
+}
+
+internal fun Mailbox.mergeFeed(feed: Feed, relay: String?, pairedAt: Long? = null): Pair<Mailbox, List<Entry>> {
+    if (pairedAt != null && pairedAt <= pairedUpdatedAt) return this to emptyList()
     val seen = events.mapTo(hashSetOf()) { it.id }
     val changedStream = streamId != null && feed.streamId != null && feed.streamId != streamId
     // An unscoped paired cache can keep its history when the snapshot shares event IDs with it.
@@ -96,14 +134,20 @@ internal fun Mailbox.mergeFeed(feed: Feed, relay: String?): Pair<Mailbox, List<E
         events.isNotEmpty() && feed.events.none { it.id in seen }
     val reset = feed.resetCursor || changedStream || unrecognizedPairedStream
     val before = if (reset) Mailbox(fullHistory = fullHistory) else this
-    val received = feed.events.distinctBy { it.id }.filter { it.seq > before.cursor && (reset || it.id !in seen) }
-    val fresh = received.filter { it.seq > before.notifyAfter && it.id !in seen }
-    val sorted = (before.events + received).sortedByDescending { it.seq }
+    val floor = maxOf(before.retainedFromSeq ?: 0, feed.retainedFromSeq ?: 0)
+    val received = feed.events.distinctBy { it.id }.filter {
+        it.seq >= floor && it.seq > before.cursor && (reset || it.id !in seen)
+    }
+    val fresh = received.filter { !it.silent && it.seq > before.notifyAfter && it.id !in seen }
+    val sorted = (before.events + received).filter { it.seq >= floor }.sortedByDescending { it.seq }
     val next = before.copy(
         cursor = maxOf(before.cursor, feed.nextCursor),
         events = if (fullHistory) sorted else sorted.take(100),
         relay = relay,
         streamId = feed.streamId ?: before.streamId,
+        pairedUpdatedAt = pairedAt ?: pairedUpdatedAt,
+        retainedFromSeq = floor.takeIf { it > 0 },
+        silentHistory = true,
     )
     return next to fresh
 }

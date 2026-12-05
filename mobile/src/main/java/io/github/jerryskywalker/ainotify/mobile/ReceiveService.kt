@@ -76,16 +76,20 @@ class ReceiveService : Service() {
         if (job?.isActive != true) {
             Phone.status.value = ReceiverStatus.STARTING
             job = scope.launch { receive() }
+            scope.launch { runLocalWearEndpoint(this@ReceiveService) }
         }
         return START_NOT_STICKY
     }
 
     private suspend fun receive() {
+        val pacing = io.github.jerryskywalker.ainotify.core.PollPacing()
         while (true) {
-            when (PhoneSync.performSync(this@ReceiveService, notify = true)) {
+            val pause = when (val result = PhoneSync.performSync(this@ReceiveService, notify = true)) {
                 is SyncResult.Success -> {
+                    if (result.hasMore) continue
                     val nodes = withTimeoutOrNull(1_500) { wearable { pairedNodeCount(this@ReceiveService) } } ?: 0
                     Phone.status.value = if (nodes > 0) ReceiverStatus.WEAR else ReceiverStatus.LISTENING
+                    pacing.success(result.freshCount > 0)
                 }
                 is SyncResult.NoSettings -> {
                     stopSelf()
@@ -96,9 +100,10 @@ class ReceiveService : Service() {
                 }
                 is SyncResult.Failed -> {
                     Phone.status.value = ReceiverStatus.RETRY
+                    pacing.failure()
                 }
             }
-            delay(2_000)
+            delay(pause)
         }
     }
 
@@ -111,6 +116,10 @@ class ReceiveService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        if (Preferences(this).current.value.fcmEnabled) {
+            PhoneSync.configurePushRecovery(this, true)
+            PhoneSync.enqueueSync(this)
+        }
         stopSelf()
     }
 

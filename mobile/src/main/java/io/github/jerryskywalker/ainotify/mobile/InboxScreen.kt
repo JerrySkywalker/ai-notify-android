@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,7 +41,6 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -167,13 +165,35 @@ internal fun InboxScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("AINotify") }, actions = {
+            PhoneTopBar(title = stringResource(R.string.ainotify_app_label), actions = {
                 TextButton(onClick = showSettings) { Text(stringResource(R.string.settings)) }
             })
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { insets ->
         Column(Modifier.fillMaxSize().padding(insets)) {
+            PhonePanel(Modifier.padding(start = PhoneGutter, end = PhoneGutter, top = 12.dp, bottom = 4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val live = status == ReceiverStatus.LISTENING || status == ReceiverStatus.WEAR || status == ReceiverStatus.PUSH
+                    val scheme = MaterialTheme.colorScheme
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(if (live) scheme.primary else scheme.outline))
+                    Text(
+                        stringResource(if (hasRelay) status.label else R.string.no_relay),
+                        Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant,
+                    )
+                    if (hasRelay && (status == ReceiverStatus.OFF || status == ReceiverStatus.PUSH) && shown.isNotEmpty()) {
+                        TextButton(onClick = start) { Text(stringResource(R.string.start_receiver)) }
+                    }
+                    if (workspace.pending.isNotEmpty()) Text(
+                        stringResource(R.string.pending_count, workspace.pending.size),
+                        color = LocalPendingColor.current, style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
             PrimaryTabRow(selectedTabIndex = workspace.folder.ordinal) {
                 Folder.entries.forEach { folder ->
                     Tab(
@@ -185,7 +205,7 @@ internal fun InboxScreen(
                 }
             }
             FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = PhoneGutter, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(
@@ -203,27 +223,6 @@ internal fun InboxScreen(
                     Text(stringResource(R.string.clear_filters))
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val live = status == ReceiverStatus.LISTENING || status == ReceiverStatus.WEAR || status == ReceiverStatus.PUSH
-                val scheme = MaterialTheme.colorScheme
-                Box(Modifier.size(7.dp).clip(CircleShape).background(if (live) scheme.primary else scheme.outline))
-                Text(
-                    stringResource(if (hasRelay) status.label else R.string.no_relay),
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant,
-                )
-                if (hasRelay && (status == ReceiverStatus.OFF || status == ReceiverStatus.PUSH) && shown.isNotEmpty()) {
-                    TextButton(onClick = start) { Text(stringResource(R.string.start_receiver)) }
-                }
-                if (workspace.pending.isNotEmpty()) Text(
-                    stringResource(R.string.pending_count, workspace.pending.size),
-                    color = LocalPendingColor.current, style = MaterialTheme.typography.labelMedium,
-                )
-            }
-
             if (shown.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -244,7 +243,7 @@ internal fun InboxScreen(
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+                    contentPadding = PaddingValues(start = PhoneGutter, end = PhoneGutter, top = 8.dp, bottom = PhoneGutter),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(shown, key = { it.id }) { entry ->
@@ -332,7 +331,7 @@ internal fun ReplyRow(entry: Entry, state: MailState, pending: Boolean, prefs: P
     }
     SwipeToDismissBox(
         state = swipe,
-        modifier = Modifier.clip(RoundedCornerShape(16.dp)).then(dragGuard),
+        modifier = Modifier.clip(PhonePanelShape).then(dragGuard),
         enableDismissFromEndToStart = left != null,
         enableDismissFromStartToEnd = right != null,
         gesturesEnabled = gesturing,
@@ -362,7 +361,7 @@ internal fun ReplyRow(entry: Entry, state: MailState, pending: Boolean, prefs: P
         Card(
             onClick = open,
             modifier = Modifier.fillMaxWidth().semantics { customActions = accessibility },
-            shape = RoundedCornerShape(16.dp),
+            shape = PhonePanelShape,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             Row(

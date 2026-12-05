@@ -21,12 +21,12 @@ class Relay(private val settings: Settings, allowLocalHttp: Boolean) {
             anchor != null -> "&cursor_event_id=" + URLEncoder.encode(anchor, Charsets.UTF_8.name())
             else -> ""
         }
-        return wireJson.decodeFromString(get("/v1/events?after=${mailbox.cursor}&limit=50$cursorIdentity"))
+        return wireJson.decodeFromString(get("/v1/events?after=${mailbox.cursor}&limit=50&include_silent=true$cursorIdentity"))
     }
 
     fun detail(id: String): Entry {
         val normalized = UUID.fromString(id).toString()
-        return wireJson.decodeFromString(get("/v1/events/$normalized"))
+        return wireJson.decodeFromString(get("/v1/events/$normalized?include_silent=true"))
     }
 
     fun inboxChanges(after: Long): MailChanges =
@@ -53,18 +53,44 @@ class Relay(private val settings: Settings, allowLocalHttp: Boolean) {
     fun pushDeliveries(): List<PushDelivery> =
         wireJson.decodeFromString<PushDeliveriesResponse>(get("/v1/push/deliveries")).deliveries
 
+    fun management(admin: String): ManagementStatus =
+        wireJson.decodeFromString(get("/v1/admin/settings", credential = admin))
+
+    fun previewPolicy(admin: String, update: PolicyUpdate): CleanupImpact =
+        wireJson.decodeFromString(get("/v1/admin/settings/preview", wireJson.encodeToString(update), credential = admin))
+
+    fun savePolicy(admin: String, update: PolicyUpdate): ManagedPolicy =
+        wireJson.decodeFromString(get("/v1/admin/settings", wireJson.encodeToString(update), method = "PUT", credential = admin))
+
+    fun enrolledDevices(admin: String): List<EnrolledDevice> =
+        wireJson.decodeFromString(get("/v1/admin/devices", credential = admin))
+
+    fun revokeDevice(admin: String, id: String) {
+        get("/v1/admin/devices/${UUID.fromString(id)}/revoke", "{}", credential = admin)
+    }
+
+    fun renew(): Settings {
+        val expiry = wireJson.decodeFromString<DeviceRenewal>(get("/v1/enrollment/renew", "{}"))
+        return settings.copy(expiresAtMs = expiry.expiresAtMs)
+    }
+
     class HttpError(val code: Int) : IOException("Relay HTTP $code")
 
-    private fun get(path: String, body: String? = null): String {
+    private fun get(path: String, body: String? = null, sendToken: Boolean = true,
+        method: String = if (body == null) "GET" else "POST", credential: String = settings.token): String {
         val request = URI.create(base + path).toURL().openConnection() as HttpURLConnection
         try {
             request.connectTimeout = 4_000
             request.readTimeout = 6_000
             request.instanceFollowRedirects = false
-            request.setRequestProperty("Authorization", "Bearer " + settings.token)
+            if (sendToken) {
+                val bearer = credential.trim()
+                require(bearer.length in 24..512 && bearer.all { it in '!'..'~' })
+                request.setRequestProperty("Authorization", "Bearer " + bearer)
+            }
             request.setRequestProperty("Accept", "application/json")
             if (body != null) {
-                request.requestMethod = "POST"
+                request.requestMethod = method
                 request.doOutput = true
                 request.setRequestProperty("Content-Type", "application/json")
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -88,6 +114,20 @@ class Relay(private val settings: Settings, allowLocalHttp: Boolean) {
             request.disconnect()
         }
     }
+
+    companion object {
+        fun enroll(invite: RelayInvitation, name: String, allowLocalHttp: Boolean): Settings {
+            val client = Relay(Settings(invite.relay, "enrollment-request-placeholder"), allowLocalHttp)
+            val request = wireJson.encodeToString(EnrollmentRequest(invite.code, name.trim().take(32)))
+            val response = wireJson.decodeFromString<EnrollmentGrant>(
+                client.get("/v1/enrollment/redeem", request, sendToken = false),
+            )
+            require(response.role == "reader" || response.role == "inbox")
+            return validateSettings(Settings(invite.relay, response.token, response.expiresAtMs), allowLocalHttp).also {
+                Relay(it, allowLocalHttp).feed(Mailbox())
+            }
+        }
+    }
 }
 
 fun validateSettings(settings: Settings, allowLocalHttp: Boolean): Settings {
@@ -100,5 +140,5 @@ fun validateSettings(settings: Settings, allowLocalHttp: Boolean): Settings {
     ) { "Enter an HTTPS relay address (local HTTP is available in debug builds)." }
     val token = settings.token.trim()
     require(token.length in 24..512 && token.all { it in '!'..'~' }) { "Enter a valid relay reader token." }
-    return Settings(url, token)
+    return settings.copy(relay = url, token = token)
 }

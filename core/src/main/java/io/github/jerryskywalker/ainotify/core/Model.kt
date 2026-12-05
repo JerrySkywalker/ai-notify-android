@@ -24,6 +24,7 @@ data class Entry(
     val message: String? = null,
     @SerialName("message_truncated") val messageTruncated: Boolean = false,
     val frontend: Frontend? = null,
+    val silent: Boolean = false,
 ) {
     val toolLabel: String get() = when (tool) {
         "codex" -> "Codex"
@@ -43,10 +44,11 @@ data class Feed(
     @SerialName("next_cursor") val nextCursor: Long,
     @SerialName("stream_id") val streamId: String? = null,
     @SerialName("reset_cursor") val resetCursor: Boolean = false,
+    @SerialName("retained_from_seq") val retainedFromSeq: Long? = null,
 )
 
 @Serializable
-data class Settings(val relay: String, val token: String)
+data class Settings(val relay: String, val token: String, val expiresAtMs: Long? = null)
 
 @Serializable
 data class Mailbox(
@@ -56,10 +58,15 @@ data class Mailbox(
     val fullHistory: Boolean = false,
     val notifyAfter: Long = 0,
     @SerialName("stream_id") val streamId: String? = null,
+    val pairedUpdatedAt: Long = 0,
+    val retainedFromSeq: Long? = null,
+    val forwardedPages: Boolean = false,
+    val silentHistory: Boolean = false,
 )
 
 const val WATCH_PATH = "/ainotify/v1/inbox"
 const val WATCH_PAYLOAD = "preview_json"
+const val WATCH_UPDATED_AT = "updated_at"
 const val EVENT_EXTRA = "ainotify_event"
 
 @Serializable

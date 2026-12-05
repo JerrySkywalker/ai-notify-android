@@ -9,10 +9,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.gms.google-services") version "4.4.4"
 }
+val ainotifyDevBuild = providers.gradleProperty("ainotifyDevBuild").get()
+val requireFirebase = providers.gradleProperty("ainotifyRequireFirebase").map { it.toBooleanStrict() }.orElse(false)
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.IGNORE }
 tasks.withType<GoogleServicesTask>().configureEach {
+    inputs.property("ainotifyRequireFirebase", requireFirebase)
     doFirst {
         if (googleServicesJsonFiles.get().none { it.isFile }) {
+            check(!requireFirebase.get()) { "This build requires Firebase configuration for the selected app ID" }
             // IGNORE leaves the previous variant's resources in place when its JSON is removed.
             Files.deleteIfExists(outputDirectory.file("values/values.xml").get().asFile.toPath())
             Files.deleteIfExists(outputDirectory.file("xml/global_tracker.xml").get().asFile.toPath())
@@ -28,10 +32,15 @@ android {
         applicationId = "io.github.jerryskywalker.ainotify"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = providers.gradleProperty("ainotifyMobileVersionCode").get().toInt()
+        versionName = providers.gradleProperty("ainotifyVersion").get()
+        resValue("string", "ainotify_app_label", "AINotify")
     }
-    buildTypes.getByName("debug").applicationIdSuffix = ".dev"
+    buildTypes.getByName("debug") {
+        applicationIdSuffix = ".dev"
+        versionNameSuffix = "-dev.$ainotifyDevBuild"
+        resValue("string", "ainotify_app_label", "AINotify Dev")
+    }
     bundle { language { enableSplit = false } }
     buildFeatures {
         compose = true
@@ -44,6 +53,7 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation(project(":core"))
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.activity:activity-compose:1.11.0")

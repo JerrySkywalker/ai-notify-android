@@ -1,6 +1,7 @@
 package io.github.jerryskywalker.ainotify.mobile
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,8 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -24,7 +23,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -41,12 +40,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.jerryskywalker.ainotify.core.Entry
 import io.github.jerryskywalker.ainotify.core.MailState
+import io.github.jerryskywalker.ainotify.core.Relay
 import io.github.jerryskywalker.ainotify.core.Settings
 import io.github.jerryskywalker.ainotify.core.validateSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
     settings: Settings?,
@@ -57,9 +60,13 @@ internal fun SettingsScreen(
     preferences: Preferences,
     update: ((RelayWorkspace) -> RelayWorkspace) -> Unit,
     save: (Settings) -> Unit,
+    renew: (Settings) -> Unit,
     start: () -> Unit,
     stop: () -> Unit,
     back: () -> Unit,
+    showWear: () -> Unit,
+    enroll: () -> Unit,
+    manageRelay: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -68,120 +75,165 @@ internal fun SettingsScreen(
     var groupId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingGroup by rememberSaveable { mutableStateOf(false) }
     var deletingGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var renewing by remember(settings?.relay, settings?.token) { mutableStateOf(false) }
+    var renewalResult by remember(settings?.relay, settings?.token) { mutableStateOf<Int?>(null) }
     val devices = remember(entries, workspace.groups) { knownDevices(entries, workspace.groups) }
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = {
-            TextButton(onClick = back) { Text(stringResource(R.string.back)) }
-        })
-    }) { insets ->
+    Scaffold(topBar = { PhoneTopBar(stringResource(R.string.settings), back) }) { insets ->
         Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(PhoneGutter),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsHeading(R.string.appearance)
-            ChoiceSetting(R.string.language, language, Language.entries, { it.label }) {
-                Preferences.setLanguage(context, it)
-            }
-            ChoiceSetting(R.string.theme, prefs.theme, ThemeMode.entries, { it.label }) {
-                preferences.update { current -> current.copy(theme = it) }
-            }
-            ChoiceSetting(R.string.accent, prefs.accent, Accent.entries, { it.label }) {
-                preferences.update { current -> current.copy(accent = it) }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingsHeading(R.string.swipes)
-            ChoiceSetting(R.string.swipe_left, prefs.left, SwipeAction.entries, { it.label }) {
-                preferences.update { current -> current.copy(left = it) }
-            }
-            ChoiceSetting(R.string.swipe_right, prefs.right, SwipeAction.entries, { it.label }) {
-                preferences.update { current -> current.copy(right = it) }
-            }
-            SwipePreview(prefs)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingsHeading(R.string.groups)
-            if (workspace.groups.isEmpty()) {
-                Text(stringResource(R.string.groups_empty), Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            workspace.groups.sortedBy { it.name.lowercase() }.forEach { group ->
+            PhonePanel {
                 ListItem(
-                    headlineContent = { Text(group.name) },
-                    supportingContent = { Text(stringResource(R.string.group_member_count, group.devices.size)) },
-                    trailingContent = {
-                        TextButton(onClick = { groupId = group.id }) { Text(stringResource(R.string.group_edit)) }
-                    },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    headlineContent = { Text(stringResource(R.string.wear_settings)) },
+                    supportingContent = { Text(stringResource(R.string.wear_settings_summary)) },
+                    modifier = Modifier.clickable(role = Role.Button, onClick = showWear),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
-            TextButton(onClick = { creatingGroup = true }, enabled = settings != null && devices.isNotEmpty()) {
-                Text(stringResource(R.string.group_add))
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingsHeading(R.string.relay_settings)
-            TextButton(onClick = { relayOpen = true }) {
-                Text(settings?.relay ?: stringResource(R.string.relay_settings))
-            }
-            if (settings != null) {
-                val off = status == ReceiverStatus.OFF || status == ReceiverStatus.PUSH
-                TextButton(onClick = if (off) start else stop) {
-                    Text(stringResource(if (off) R.string.start_receiver else R.string.stop_receiver))
+            PhoneSection(R.string.appearance) {
+                ChoiceSetting(R.string.language, language, Language.entries, { it.label }) {
+                    Preferences.setLanguage(context, it)
                 }
-                val mode = when (workspace.mode) {
-                    SyncMode.SYNC -> R.string.sync_actions
-                    SyncMode.LOCAL -> R.string.local_actions
-                    SyncMode.UNKNOWN -> null
+                ChoiceSetting(R.string.theme, prefs.theme, ThemeMode.entries, { it.label }) {
+                    preferences.update { current -> current.copy(theme = it) }
                 }
-                mode?.let { Text(stringResource(it), Modifier.padding(start = 12.dp, bottom = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                ChoiceSetting(R.string.accent, prefs.accent, Accent.entries, { it.label }) {
+                    preferences.update { current -> current.copy(accent = it) }
+                }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingsHeading(R.string.push_notifications)
-            CheckRow(
-                title = stringResource(R.string.push_notifications),
-                checked = prefs.pushEnabled,
-                supporting = stringResource(if (prefs.pushEnabled) R.string.push_status_active else R.string.push_status_inactive),
-            ) {
-                val willEnable = !prefs.pushEnabled
-                scope.launch(Dispatchers.IO) {
-                    if (willEnable) {
-                        val fid = FirebaseManager.getInstallationId(context)
-                        val fcmToken = FirebaseManager.getFcmToken(context)
-                        val token = fcmToken ?: preferences.getOrCreatePushToken()
-                        val devType = if (fcmToken != null) "fcm" else "android"
-                        val appId = fid ?: "io.github.jerryskywalker.ainotify"
-                        preferences.update {
-                            it.copy(
-                                pushEnabled = true,
-                                pushToken = token,
-                                fcmEnabled = fcmToken != null,
-                                fcmToken = fcmToken,
-                                fcmFid = fid,
-                            )
-                        }
-                        PhoneSync.registerPushToken(context, token, devType, appId)
-                    } else {
-                        val token = prefs.pushToken ?: preferences.getOrCreatePushToken()
-                        PhoneSync.unregisterPushToken(context, token)
-                        preferences.update {
-                            it.copy(
-                                pushEnabled = false,
-                                fcmEnabled = false,
-                                fcmToken = null,
-                                fcmFid = null,
-                            )
-                        }
+            PhoneSection(R.string.swipes) {
+                ChoiceSetting(R.string.swipe_left, prefs.left, SwipeAction.entries, { it.label }) {
+                    preferences.update { current -> current.copy(left = it) }
+                }
+                ChoiceSetting(R.string.swipe_right, prefs.right, SwipeAction.entries, { it.label }) {
+                    preferences.update { current -> current.copy(right = it) }
+                }
+                SwipePreview(prefs)
+            }
+            PhoneSection(R.string.groups) {
+                if (workspace.groups.isEmpty()) {
+                    Text(
+                        stringResource(R.string.groups_empty),
+                        Modifier.padding(start = PhoneGutter, end = PhoneGutter, top = 12.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                workspace.groups.sortedBy { it.name.lowercase() }.forEach { group ->
+                    ListItem(
+                        headlineContent = { Text(group.name) },
+                        supportingContent = { Text(stringResource(R.string.group_member_count, group.devices.size)) },
+                        trailingContent = {
+                            TextButton(onClick = { groupId = group.id }) { Text(stringResource(R.string.group_edit)) }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+                TextButton(onClick = { creatingGroup = true }, enabled = settings != null && devices.isNotEmpty()) {
+                    Text(stringResource(R.string.group_add))
+                }
+            }
+            PhoneSection(R.string.connection_and_notifications) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.relay_settings)) },
+                    supportingContent = { Text(settings?.relay ?: stringResource(R.string.no_relay)) },
+                    modifier = Modifier.clickable(role = Role.Button) { relayOpen = true },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                TextButton(onClick = enroll) { Text(stringResource(R.string.join_relay)) }
+                if (settings != null) {
+                    TextButton(onClick = manageRelay) { Text(stringResource(R.string.relay_management)) }
+                    settings.expiresAtMs?.let { expiry ->
+                        val date = DateFormat.getDateInstance().format(Date(expiry))
+                        Text(stringResource(R.string.enrolled_device_expiry, date), Modifier.padding(horizontal = PhoneGutter))
+                        TextButton(enabled = !renewing, onClick = {
+                            renewing = true
+                            renewalResult = null
+                            scope.launch {
+                                try {
+                                    val updated = withContext(Dispatchers.IO) { Relay(settings, BuildConfig.DEBUG).renew() }
+                                    renew(updated)
+                                    renewalResult = if (updated.expiresAtMs != expiry) R.string.enrollment_renewed
+                                        else R.string.enrollment_renew_later
+                                } catch (error: CancellationException) { throw error }
+                                catch (error: Relay.HttpError) {
+                                    renewalResult = if (error.code == 401) R.string.enrollment_renew_rejected
+                                        else R.string.enrollment_renew_failed
+                                } catch (_: Exception) { renewalResult = R.string.enrollment_renew_failed }
+                                finally { renewing = false }
+                            }
+                        }) { Text(stringResource(R.string.enrollment_renew)) }
+                        renewalResult?.let { Text(stringResource(it), Modifier.padding(horizontal = PhoneGutter)) }
                     }
-                    Phone.updatePushStatus(context)
+                    val off = status == ReceiverStatus.OFF || status == ReceiverStatus.PUSH
+                    TextButton(onClick = if (off) start else stop) {
+                        Text(stringResource(if (off) R.string.start_receiver else R.string.stop_receiver))
+                    }
+                    val mode = when (workspace.mode) {
+                        SyncMode.SYNC -> R.string.sync_actions
+                        SyncMode.LOCAL -> R.string.local_actions
+                        SyncMode.UNKNOWN -> null
+                    }
+                    mode?.let {
+                        Text(
+                            stringResource(it), Modifier.padding(start = PhoneGutter, end = PhoneGutter, bottom = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
+                CheckRow(
+                    title = stringResource(R.string.push_notifications),
+                    checked = prefs.pushEnabled,
+                    supporting = stringResource(if (prefs.pushEnabled) R.string.push_status_active else R.string.push_status_inactive),
+                ) {
+                    val willEnable = !prefs.pushEnabled
+                    scope.launch(Dispatchers.IO) {
+                        if (willEnable) {
+                            val fid = FirebaseManager.getInstallationId(context)
+                            val fcmToken = FirebaseManager.getFcmToken(context)
+                            val token = fcmToken ?: preferences.getOrCreatePushToken()
+                            val devType = if (fcmToken != null) "fcm" else "android"
+                            val appId = fid ?: "io.github.jerryskywalker.ainotify"
+                            preferences.update {
+                                it.copy(
+                                    pushEnabled = true,
+                                    pushToken = token,
+                                    fcmEnabled = fcmToken != null,
+                                    fcmToken = fcmToken,
+                                    fcmFid = fid,
+                                )
+                            }
+                            PhoneSync.registerPushToken(context, token, devType, appId)
+                            PhoneSync.configurePushRecovery(context, fcmToken != null)
+                        } else {
+                            val token = prefs.pushToken ?: preferences.getOrCreatePushToken()
+                            PhoneSync.unregisterPushToken(context, token)
+                            PhoneSync.configurePushRecovery(context, false)
+                            preferences.update {
+                                it.copy(
+                                    pushEnabled = false,
+                                    fcmEnabled = false,
+                                    fcmToken = null,
+                                    fcmFid = null,
+                                )
+                            }
+                        }
+                        Phone.updatePushStatus(context)
+                    }
+                }
+                Text(
+                    stringResource(R.string.push_description),
+                    Modifier.padding(start = PhoneGutter, end = PhoneGutter, bottom = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            Text(
-                stringResource(R.string.push_description),
-                Modifier.padding(start = 12.dp, bottom = 16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 
-    if (relayOpen) RelayDialog(settings, close = { relayOpen = false }, save)
+    if (relayOpen) RelayDialog(settings, close = { relayOpen = false }, save, enroll)
     val group = workspace.groups.firstOrNull { it.id == groupId }
     if (creatingGroup || group != null) {
         GroupDialog(
@@ -217,14 +269,6 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsHeading(@StringRes id: Int) {
-    Text(
-        stringResource(id), Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp),
-        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium,
-    )
-}
-
-@Composable
 private fun <T> ChoiceSetting(@StringRes title: Int, selected: T, choices: List<T>, label: (T) -> Int, change: (T) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val description = stringResource(title)
@@ -232,7 +276,7 @@ private fun <T> ChoiceSetting(@StringRes title: Int, selected: T, choices: List<
         headlineContent = { Text(description) },
         supportingContent = { Text(stringResource(label(selected))) },
         modifier = Modifier.selectable(selected = false, onClick = { open = true }, role = Role.Button),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
     if (open) AlertDialog(
         onDismissRequest = { open = false },
@@ -267,12 +311,12 @@ internal fun CheckRow(title: String, checked: Boolean, supporting: String? = nul
         supportingContent = supporting?.let { { Text(it) } },
         leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
         modifier = Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = { toggle() }),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 
 @Composable
-private fun RelayDialog(current: Settings?, close: () -> Unit, save: (Settings) -> Unit) {
+private fun RelayDialog(current: Settings?, close: () -> Unit, save: (Settings) -> Unit, enroll: () -> Unit) {
     var address by rememberSaveable { mutableStateOf(current?.relay.orEmpty()) }
     // A bearer token must not be written to Activity saved-state.
     var token by remember { mutableStateOf(current?.token.orEmpty()) }
@@ -296,7 +340,9 @@ private fun RelayDialog(current: Settings?, close: () -> Unit, save: (Settings) 
         confirmButton = {
             Button(onClick = {
                 try {
-                    save(validateSettings(Settings(address, token), BuildConfig.DEBUG))
+                    val validated = validateSettings(Settings(address, token), BuildConfig.DEBUG)
+                    val expiry = current?.takeIf { it.relay == validated.relay && it.token == validated.token }?.expiresAtMs
+                    save(validated.copy(expiresAtMs = expiry))
                 } catch (_: IllegalArgumentException) {
                     error = R.string.relay_invalid
                 } catch (_: java.io.IOException) {
@@ -304,7 +350,10 @@ private fun RelayDialog(current: Settings?, close: () -> Unit, save: (Settings) 
                 }
             }) { Text(stringResource(R.string.save_receive)) }
         },
-        dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            if (current == null) TextButton(onClick = { close(); enroll() }) { Text(stringResource(R.string.join_relay)) }
+            else TextButton(onClick = close) { Text(stringResource(R.string.cancel)) }
+        },
     )
 }
 

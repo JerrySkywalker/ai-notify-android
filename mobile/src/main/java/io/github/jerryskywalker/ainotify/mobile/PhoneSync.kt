@@ -10,15 +10,19 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.net.toUri
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import io.github.jerryskywalker.ainotify.core.EVENT_EXTRA
 import io.github.jerryskywalker.ainotify.core.Entry
 import io.github.jerryskywalker.ainotify.core.Relay
-import io.github.jerryskywalker.ainotify.core.pairedNodeCount
+import io.github.jerryskywalker.ainotify.core.reachableWearNodes
 import io.github.jerryskywalker.ainotify.core.sendWearPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 
 const val ACTION_PUSH_WAKEUP = "io.github.jerryskywalker.ainotify.PUSH_WAKEUP"
 const val RECEIVER_CHANNEL = "ainotify_connection"
@@ -26,7 +30,7 @@ const val REPLY_CHANNEL = "ainotify_replies"
 const val SERVICE_ID = 9001
 
 sealed class SyncResult {
-    data class Success(val freshCount: Int, val streamId: String?, val cursor: Long) : SyncResult()
+    data class Success(val freshCount: Int, val streamId: String?, val cursor: Long, val hasMore: Boolean = false) : SyncResult()
     data object NoSettings : SyncResult()
     data object SettingsChanged : SyncResult()
     data class Failed(val reason: String) : SyncResult()
@@ -34,7 +38,24 @@ sealed class SyncResult {
 
 object PhoneSync {
     private val syncLock = Mutex()
-    @Volatile private var lastWearCursor: Pair<String?, Long>? = null
+    private var lastWearWatermark: Triple<String?, Long, Long?>? = null
+    private var lastWearPeers = emptySet<String>()
+
+    suspend fun republishWearPreview(context: Context) = syncLock.withLock {
+        val inbox = Phone.inbox(context.applicationContext)
+        if (inbox.settings() == null) return@withLock
+        try {
+            val published = withTimeoutOrNull(3_000) {
+                sendWearPreview(context, inbox.mailbox.value)
+                true
+            }
+            if (published != true) lastWearWatermark = null
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            lastWearWatermark = null
+        }
+    }
 
     suspend fun performSync(context: Context, notify: Boolean = true): SyncResult {
         return syncLock.withLock {
@@ -56,42 +77,58 @@ object PhoneSync {
                 }
 
                 val mailboxAfter = inbox.mailbox.value
-                val currentCursor = mailboxAfter.streamId to mailboxAfter.cursor
+                val watermark = Triple(mailboxAfter.streamId, mailboxAfter.cursor, mailboxAfter.retainedFromSeq)
                 val nodes = withTimeoutOrNull(2_000) {
                     try {
-                        pairedNodeCount(context)
-                    } catch (e: Exception) {
-                        android.util.Log.w("AINotifySync", "pairedNodeCount error: ${e.message}")
-                        0
+                        reachableWearNodes(context).orEmpty().mapTo(hashSetOf()) { it.id }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptySet()
                     }
-                } ?: 0
+                } ?: emptySet()
 
-                android.util.Log.i("AINotifySync", "performSync fresh=${fresh.size} nodes=$nodes lastWear=$lastWearCursor curr=$currentCursor")
+                android.util.Log.i("AINotifySync", "performSync fresh=${fresh.size} nodes=${nodes.size} lastWear=$lastWearWatermark curr=$watermark")
 
-                if (nodes > 0 && (fresh.isNotEmpty() || lastWearCursor != currentCursor)) {
+                if (nodes.isEmpty()) lastWearPeers = emptySet()
+                if (nodes.isNotEmpty() && (fresh.isNotEmpty() || lastWearWatermark != watermark || lastWearPeers != nodes)) {
                     val sent = withTimeoutOrNull(3_000) {
                         try {
                             android.util.Log.i("AINotifySync", "Sending wear preview...")
-                            sendWearPreview(context, mailboxAfter)
+                            sendWearPreview(context, mailboxAfter, nodes)
                             android.util.Log.i("AINotifySync", "Sent wear preview OK!")
                             true
+                        } catch (error: CancellationException) {
+                            throw error
                         } catch (e: Exception) {
                             android.util.Log.w("AINotifySync", "sendWearPreview error: ${e.message}")
                             false
                         }
                     }
                     if (sent == true) {
-                        lastWearCursor = currentCursor
+                        lastWearWatermark = watermark
+                        lastWearPeers = nodes
                     }
                 }
 
                 workspace.sync(settings.relay, relay) { inbox.settings() == settings }
-                SyncResult.Success(fresh.size, mailboxAfter.streamId, mailboxAfter.cursor)
+                SyncResult.Success(fresh.size, mailboxAfter.streamId, mailboxAfter.cursor,
+                    feed.events.size == 50 && (feed.resetCursor || mailboxAfter.cursor > mailboxBefore.cursor))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 SyncResult.Failed(error.message ?: "Unknown sync error")
             }
+        }
+    }
+
+    fun configurePushRecovery(context: Context, active: Boolean) {
+        val work = WorkManager.getInstance(context)
+        if (active) {
+            val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).build()
+            work.enqueueUniquePeriodicWork("ainotify-push-recovery", ExistingPeriodicWorkPolicy.KEEP, request)
+        } else {
+            work.cancelUniqueWork("ainotify-push-recovery")
         }
     }
 

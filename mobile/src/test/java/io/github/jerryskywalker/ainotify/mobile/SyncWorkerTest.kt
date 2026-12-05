@@ -15,6 +15,7 @@ class SyncWorkerTest {
     @Test fun completesForSuccessAndObsoleteWork() {
         assertEquals(Result.success(), syncWorkResult(SyncResult.Success(1, "stream", 1), 1))
         assertEquals(Result.success(), syncWorkResult(SyncResult.NoSettings, 0))
-        assertEquals(Result.success(), syncWorkResult(SyncResult.SettingsChanged, 0))
+        assertEquals(Result.retry(), syncWorkResult(SyncResult.SettingsChanged, 0))
+        assertEquals(Result.retry(), syncWorkResult(SyncResult.Success(50, "stream", 50, hasMore = true), 0))
     }
 }

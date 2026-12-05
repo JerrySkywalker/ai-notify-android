@@ -18,12 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,6 +62,7 @@ class MainActivity : ComponentActivity() {
         val workspace = Phone.workspace(this)
         val preferences = Preferences(this)
         Phone.updatePushStatus(this)
+        PhoneSync.configurePushRecovery(this, preferences.current.value.fcmEnabled)
         startIfRequested(intent, inbox)
         setContent {
             val prefs by preferences.current.collectAsState()
@@ -122,6 +121,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class PhonePage { INBOX, SETTINGS, WEAR, ENROLL, LOCAL_WEAR, RELAY_MANAGEMENT }
+
 @Composable
 private fun App(
     inbox: Inbox,
@@ -138,50 +139,73 @@ private fun App(
     val workspaces by workspace.workspaces.collectAsState()
     var settings by remember { mutableStateOf(inbox.settings()) }
     val inboxState = rememberSaveableStateHolder()
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(PhonePage.INBOX) }
     val relay = settings?.relay
     val current = remember(workspaces, relay) { workspaces[relay] ?: RelayWorkspace() }
     val update: ((RelayWorkspace) -> RelayWorkspace) -> Unit = { change ->
         if (relay != null) workspace.update(relay, change)
     }
 
-    BackHandler(selected != null || settingsOpen) {
-        if (selected != null) select(null) else settingsOpen = false
+    fun back() {
+        if (selected != null) {
+            select(null)
+        } else {
+            page = when (page) {
+                PhonePage.LOCAL_WEAR -> PhonePage.WEAR
+                PhonePage.WEAR, PhonePage.ENROLL, PhonePage.RELAY_MANAGEMENT -> PhonePage.SETTINGS
+                else -> PhonePage.INBOX
+            }
+        }
     }
 
+    BackHandler(selected != null || page != PhonePage.INBOX, onBack = ::back)
+    fun saveSettings(newSettings: Settings) {
+        inbox.saveSettings(newSettings)
+        settings = newSettings
+        page = PhonePage.INBOX
+        start()
+    }
     when {
-        selected != null -> Detail(selected, mailbox.events.find { it.id == selected }, settings) { select(null) }
-        settingsOpen -> SettingsScreen(
+        selected != null -> Detail(selected, mailbox.events.find { it.id == selected }, settings, ::back)
+        page == PhonePage.WEAR -> PhoneWearScreen(back = ::back, local = { page = PhonePage.LOCAL_WEAR })
+        page == PhonePage.LOCAL_WEAR -> LocalWearPhoneScreen(back = ::back, start = start)
+        page == PhonePage.ENROLL -> EnrollmentScreen(back = ::back, save = ::saveSettings)
+        page == PhonePage.RELAY_MANAGEMENT -> settings?.let { RelayManagementScreen(it, ::back) }
+        page == PhonePage.SETTINGS -> SettingsScreen(
             settings, current, mailbox.events, status, prefs, preferences, update,
-            save = { newSettings ->
-                inbox.saveSettings(newSettings)
-                settings = newSettings
-                settingsOpen = false
-                start()
+            save = ::saveSettings,
+            renew = { updated ->
+                if (settings?.relay == updated.relay && settings?.token == updated.token) {
+                    inbox.saveSettings(updated)
+                    settings = updated
+                }
             },
-            start = start, stop = stop, back = { settingsOpen = false },
+            start = start, stop = stop, back = ::back, showWear = { page = PhonePage.WEAR },
+            enroll = { page = PhonePage.ENROLL },
+            manageRelay = { page = PhonePage.RELAY_MANAGEMENT },
         )
         else -> inboxState.SaveableStateProvider(relay ?: "unconfigured") {
             InboxScreen(
                 mailbox.events, current, settings != null, status, prefs, update,
-                showSettings = { settingsOpen = true }, openReply = select, start = start,
+                showSettings = { page = PhonePage.SETTINGS }, openReply = select, start = start,
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Detail(id: String, preview: Entry?, settings: Settings?, back: () -> Unit) {
+    val loadReply = settings != null && (preview == null || preview.preview != null || preview.message != null)
     var entry by remember(id) { mutableStateOf<Entry?>(null) }
-    var waiting by remember(id) { mutableStateOf(true) }
-    var failed by remember(id) { mutableStateOf(false) }
+    var waiting by remember(id, loadReply) { mutableStateOf(loadReply) }
+    var failed by remember(id, loadReply) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
-    LaunchedEffect(id, settings, retry) {
+    LaunchedEffect(id, settings, loadReply, retry) {
+        if (!loadReply || settings == null) return@LaunchedEffect
         waiting = true
         failed = false
         try {
-            entry = if (settings == null) null else withContext(Dispatchers.IO) { Relay(settings, BuildConfig.DEBUG).detail(id) }
+            entry = withContext(Dispatchers.IO) { Relay(settings, BuildConfig.DEBUG).detail(id) }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -191,18 +215,24 @@ private fun Detail(id: String, preview: Entry?, settings: Settings?, back: () ->
         }
     }
     val displayed = entry ?: preview
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.reply)) }, navigationIcon = {
-            TextButton(onClick = back) { Text(stringResource(R.string.back)) }
-        })
-    }) { insets ->
+    Scaffold(topBar = { PhoneTopBar(stringResource(R.string.reply), back) }) { insets ->
         Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(PhoneGutter),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             displayed?.let {
-                Text(it.heading, style = MaterialTheme.typography.headlineSmall)
-                it.sessionId?.let { session -> Text(stringResource(R.string.session, session.takeLast(8))) }
+                PhonePanel {
+                    Column(Modifier.padding(PhoneGutter), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(it.heading, style = MaterialTheme.typography.titleMedium)
+                        it.sessionId?.let { session ->
+                            Text(
+                                stringResource(R.string.session, session.takeLast(8)),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
             if (waiting) Text(stringResource(R.string.loading))
             if (failed) {
@@ -210,7 +240,12 @@ private fun Detail(id: String, preview: Entry?, settings: Settings?, back: () ->
                 TextButton(onClick = { retry++ }) { Text(stringResource(R.string.try_again)) }
             }
             if (entry?.messageTruncated == true) Text(stringResource(R.string.truncated))
-            SelectionContainer { Text(displayed?.message ?: preview?.preview ?: stringResource(R.string.no_body)) }
+            SelectionContainer {
+                Text(
+                    displayed?.message ?: preview?.preview ?: stringResource(R.string.no_body),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
     }
 }

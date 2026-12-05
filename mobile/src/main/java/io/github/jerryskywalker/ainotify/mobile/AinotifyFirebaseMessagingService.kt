@@ -9,6 +9,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class AinotifyFirebaseMessagingService : FirebaseMessagingService() {
+    override fun onDeletedMessages() {
+        if (Preferences(applicationContext).current.value.fcmEnabled) PhoneSync.enqueueSync(applicationContext)
+    }
+
     override fun onNewToken(token: String) {
         Log.i("AINotifyFCM", "onNewToken received")
         val prefs = Preferences(applicationContext)

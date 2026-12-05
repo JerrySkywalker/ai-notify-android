@@ -9,7 +9,9 @@ import kotlinx.coroutines.CancellationException
 
 internal fun syncWorkResult(sync: SyncResult, attempt: Int): Result = when (sync) {
     is SyncResult.Failed -> if (attempt < 3) Result.retry() else Result.failure()
-    is SyncResult.Success, SyncResult.NoSettings, SyncResult.SettingsChanged -> Result.success()
+    is SyncResult.Success -> if (sync.hasMore) Result.retry() else Result.success()
+    SyncResult.NoSettings -> Result.success()
+    SyncResult.SettingsChanged -> if (attempt < 3) Result.retry() else Result.failure()
 }
 
 class SyncWorker(
@@ -20,9 +22,16 @@ class SyncWorker(
         val eventId = inputData.getString("event_id")
         Log.i("AINotifyWork", "SyncWorker doWork eventId=$eventId attempt=$runAttemptCount")
         return try {
-            val sync = PhoneSync.performSync(applicationContext, notify = true)
+            var fresh = 0
+            var sync: SyncResult
+            var pages = 0
+            do {
+                sync = PhoneSync.performSync(applicationContext, notify = true)
+                if (sync is SyncResult.Success) fresh += sync.freshCount
+                pages++
+            } while (pages < 8 && sync is SyncResult.Success && sync.hasMore)
             val result = syncWorkResult(sync, runAttemptCount)
-            Log.i("AINotifyWork", "SyncWorker eventId=$eventId result=${result.javaClass.simpleName} fresh=${(sync as? SyncResult.Success)?.freshCount}")
+            Log.i("AINotifyWork", "SyncWorker eventId=$eventId result=${result.javaClass.simpleName} fresh=$fresh")
             result
         } catch (error: CancellationException) {
             throw error

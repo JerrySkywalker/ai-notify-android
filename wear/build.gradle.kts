@@ -4,6 +4,8 @@ plugins {
     kotlin("plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val ainotifyDevBuild = providers.gradleProperty("ainotifyDevBuild").get()
+
 android {
     namespace = "io.github.jerryskywalker.ainotify.wear"
     compileSdk = 36
@@ -12,10 +14,15 @@ android {
         applicationId = "io.github.jerryskywalker.ainotify"
         minSdk = 30
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.1"
+        versionCode = providers.gradleProperty("ainotifyWearVersionCode").get().toInt()
+        versionName = providers.gradleProperty("ainotifyVersion").get()
+        resValue("string", "ainotify_app_label", "AINotify")
     }
-    buildTypes.getByName("debug").applicationIdSuffix = ".dev"
+    buildTypes.getByName("debug") {
+        applicationIdSuffix = ".dev"
+        versionNameSuffix = "-dev.$ainotifyDevBuild"
+        resValue("string", "ainotify_app_label", "AINotify Dev")
+    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -27,8 +34,11 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("com.google.zxing:core:3.4.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     implementation(project(":core"))
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.wear.compose:compose-material:1.5.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 }

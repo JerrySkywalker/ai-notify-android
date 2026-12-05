@@ -2,6 +2,7 @@ package io.github.jerryskywalker.ainotify.mobile
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -11,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 internal val LocalPendingColor = staticCompositionLocalOf { Color(0xff805100) }
+private val PhoneTypography = Typography()
 
 private data class Palette(
     val primary: Color,
@@ -74,6 +76,6 @@ internal fun PhoneTheme(prefs: PhonePreferences, setLightBars: (Boolean) -> Unit
     }
     SideEffect { setLightBars(!dark) }
     CompositionLocalProvider(LocalPendingColor provides if (dark) Color(0xfff4be62) else Color(0xff805100)) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = PhoneTypography, content = content)
     }
 }
