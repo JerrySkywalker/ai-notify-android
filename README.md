@@ -1,33 +1,84 @@
-# AINotify for Android and Wear OS
+<p align="center">
+  <img src="https://raw.githubusercontent.com/JerrySkywalker/AINotify/main/docs/assets/brand/ai-notify-wordmark.svg" width="460" alt="AI Notify" />
+</p>
 
-One Gradle project builds a phone inbox and a watch companion.
+<p align="center"><strong>The Android inbox and Wear OS client for AI Notify.</strong></p>
 
-- Phone: Open **Settings → Connect with a Relay invitation** and scan the one-time QR on the desktop, then confirm the Relay address. You can also enter a Relay URL and an inbox or reader token manually. Tap a reply notification to read the stored message.
-- The Wear OS inbox shows each reply's AI frontend, device, project, time, and preview. Open a reply and scroll to **View full reply** to retrieve the body when it was shared.
-- In paired mode, the phone passes previews and requested replies through the Wearable Data Layer. Both APKs must use the same application ID and signing key. The watch posts its own notifications.
-- On the phone, open **Settings → Wear OS** and select **Link watch**. On the watch, open **Review phone request** and confirm the link. The screen on the phone shows the watch's last confirmed settings and the result of sending an update.
-- For Wi-Fi forwarding, join the same Wi-Fi on both devices. On the watch, open **Connection → Pair over Wi-Fi** and tap **Generate QR code**. On the phone, open **Settings → Wear OS → Pair watch over Wi-Fi** and scan the code. Request and confirm the link. Cancel or back out on the watch to end that pairing session. The phone needs an active Relay connection and receiver for new messages.
-- Choose phone forwarding or a direct Relay already configured on the watch. The phone can also pause reception and hide reply previews on the watch. An offline update is retained on the phone and retried while the management screen is open. You can end the link from either device.
-- Tap the inbox connection status to see the active mode. Choose **Set up direct Relay** to enter the Relay URL and reader token. When editing the same Relay, leave the token field empty to keep the saved token. Select **Use phone** to return to paired mode.
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center">
+  <a href="https://github.com/JerrySkywalker/AINotify/releases"><img src="https://img.shields.io/github/v/release/JerrySkywalker/AINotify" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4b5f86.svg" alt="MIT" /></a>
+  <a href="https://github.com/JerrySkywalker/AINotify/blob/main/components/manifest.json"><img src="https://img.shields.io/badge/components-4-2f8f83.svg" alt="Four repositories" /></a>
+</p>
+<p align="center"><a href="#installation-and-downloads">Installation</a> · <a href="#from-capture-to-delivery">Architecture</a> · <a href="#product-family">Components</a> · <a href="#documentation">Documentation</a> · <a href="#contributing">Contributing</a> · <a href="#privacy-and-permissions">Security</a></p>
 
-For the prototype, reception uses an explicitly started foreground data sync service. Android may stop it, including when its background execution budget is exhausted. Reopen the app to resume and fetch later events.
+![Collector and Windows workbench · HTTPS Relay · Android inbox · Wear OS client](https://raw.githubusercontent.com/JerrySkywalker/AINotify/main/docs/assets/brand/ai-notify-banner.svg)
 
-## Local build
+> The workstation keeps the trace. Your phone and watch can receive the notification.
 
-Use JDK 17, Android Platform 36, Build Tools 36.0.0 and two Android Studio AVDs. Run:
+## Why AI Notify?
 
-```powershell
-./scripts/local-ci.ps1 -SdkRoot $env:ANDROID_HOME -JavaHome $env:JAVA_HOME
+Read complete replies on the phone and compact previews on the watch. Pair on demand, configure Wear from the phone, and catch up after reconnecting.
+
+## From capture to delivery
+
+```mermaid
+flowchart LR
+  A["Agent runtime"] --> B["Collector and Windows workbench"]
+  B --> C["HTTPS Relay"]
+  C --> D["Android inbox"]
+  C -.-> E["Wear OS client"]
+  D --> E
 ```
 
-The debug packages use `io.github.jerryskywalker.ainotify.dev` and allow HTTP only on emulator or loopback host addresses. Release builds require HTTPS. APKs are in the individual module's `build/outputs/apk/debug/` directories. Run the AINotify entry repository's local CI for the two-AVD end-to-end check.
+## Product family
 
-The Gradle project layout was adapted from Token Monitor Companion.
+| Repository | Responsibility |
+| --- | --- |
+| [AINotify](https://github.com/JerrySkywalker/AINotify) | Integration documentation and releases |
+| [ai-notify-agent](https://github.com/JerrySkywalker/ai-notify-agent) | Collector and Windows workbench |
+| [ai-notify-android](https://github.com/JerrySkywalker/ai-notify-android) | Android inbox and Wear OS client |
+| [ai-notify-relay](https://github.com/JerrySkywalker/ai-notify-relay) | Self-hosted Relay and event protocol |
 
-## Phone inbox
+## How the layers relate
 
-Use the device and AI frontend chips to narrow the inbox. Create device groups in Settings and combine them with individual devices. Swipe left to archive and right to pin by default. Configure the two directions independently in Settings. The reply menu also supports these actions and can restore a reply from Archive or Trash.
+The Collector normalizes lifecycle events and records them locally. Relay delivers confirmed events. Android can forward events to its paired Wear OS client.
 
-An inbox token syncs message actions over the relay. A reader token allows local phone actions. Device groups, filters and setting choices are stored on each phone. Unsent actions using an inbox token are saved locally until the foreground receiver reconnects.
+## Privacy and permissions
 
-Choose English, Simplified Chinese or Follow system. Use Light, Dark graphite, AMOLED black or Follow system, along with a jade, blue or violet accent.
+- Enable capture by client and source.
+- Keep writer, reader and management credentials separate.
+- Generate enrollment invitations on demand. Full replies follow the configured delivery policy.
+
+## Project and repository topology
+
+Each component has its own source tree and build. The AINotify repository is the public project entry and distribution point.
+
+## Platform coverage
+
+- Windows has a desktop workbench. Windows and Linux can also run the headless Collector.
+- The Relay stores events in SQLite.
+- The Android project produces separate phone and Wear OS applications.
+
+## Installation and downloads
+
+Install the separate Android and Wear OS packages. On Android, scan a Relay invitation. On Wear OS, choose direct Relay access or confirm a pairing request from the phone.
+
+The v0.4.1 source is available on `main`. Signed v0.4.1 downloads are pending. The release page currently contains earlier previews.
+
+[Download release assets and SHA-256 checksums](https://github.com/JerrySkywalker/AINotify/releases)
+
+## Documentation
+
+- [Local builds and device setup](docs/local-build.md)
+- [Phone inbox](https://github.com/JerrySkywalker/AINotify/blob/main/docs/phone-inbox.md)
+- [Relay protocol](https://github.com/JerrySkywalker/ai-notify-relay/blob/main/docs/protocol.md)
+- [Family overview](https://github.com/JerrySkywalker/AINotify)
+
+## Contributing
+
+Open issues in the component responsible for the behavior. Keep English and Simplified Chinese documentation aligned.
+
+## License
+
+AI Notify is available under the [MIT License](LICENSE).
